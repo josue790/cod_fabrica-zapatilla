@@ -1,0 +1,404 @@
+import threading
+import queue
+import time
+import sqlite3
+import tkinter as tk
+from tkinter import ttk, messagebox
+from datetime import datetime
+
+cola_pedidos = queue.Queue()
+semaforo_bd = threading.Semaphore(1)
+evento_pedido_nuevo = threading.Event()
+
+DB_NAME = "fabrica_zapatillas.db"
+
+def inicializar_servidor_base_de_datos():
+    semaforo_bd.acquire()
+    try:
+        conexion = sqlite3.connect(DB_NAME)
+        cursor = conexion.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS pedidos (
+                id_pedido INTEGER PRIMARY KEY AUTOINCREMENT,
+                id_producto TEXT NOT NULL,
+                modelo TEXT NOT NULL,
+                numero_calzado TEXT NOT NULL,
+                color TEXT NOT NULL,
+                cantidad INTEGER NOT NULL,
+                fecha_pedido TEXT NOT NULL,
+                estado_pedido TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS usuarios (
+                username TEXT PRIMARY KEY,
+                password TEXT NOT NULL,
+                rol TEXT NOT NULL
+            )
+        """)
+        cursor.execute("INSERT OR IGNORE INTO usuarios VALUES ('admin', 'admin123', 'Administracion')")
+        cursor.execute("INSERT OR IGNORE INTO usuarios VALUES ('deposito', 'depo123', 'Deposito')")
+        conexion.commit()
+        conexion.close()
+    finally:
+        semaforo_bd.release()
+
+class InterfazAdministrativa:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("acceso al administración")
+        self.root.geometry("650x780")
+        self.root.configure(bg="#1a2a3a")
+        self.mostrar_login_admin()
+
+    def mostrar_login_admin(self):
+        self.frame_login = tk.Frame(self.root, bg="#2c3e50", padx=30, pady=30, highlightbackground="#34495e", highlightthickness=2)
+        self.frame_login.place(relx=0.5, rely=0.5, anchor="center", width=380, height=340)
+
+        tk.Label(self.frame_login, text="Panel de Administración", font=("Arial", 16, "bold"), fg="white", bg="#2c3e50").pack(pady=(0, 5))
+        tk.Label(self.frame_login, text="SEGURIDAD - ADMINISTRATIVO", font=("Arial", 8), fg="#bdc3c7", bg="#2c3e50").pack(pady=(0, 15))
+        
+        tk.Label(self.frame_login, text="Usuario:", fg="white", bg="#2c3e50", font=("Arial", 10)).pack(anchor="w", pady=(5,0))
+        self.ent_user = tk.Entry(self.frame_login, font=("Arial", 11), bg="#ffffff", fg="#333333")
+        self.ent_user.pack(fill=tk.X, pady=5)
+        # Se quitó el insert automático de 'admin' aquí
+        
+        tk.Label(self.frame_login, text="Contraseña:", fg="white", bg="#2c3e50", font=("Arial", 10)).pack(anchor="w", pady=(5,0))
+        
+        frame_pass = tk.Frame(self.frame_login, bg="#2c3e50")
+        frame_pass.pack(fill=tk.X, pady=5)
+        
+        self.ent_pass = tk.Entry(frame_pass, show="*", font=("Arial", 11), bg="#ffffff", fg="#333333")
+        self.ent_pass.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        
+        self.btn_ojo = tk.Button(frame_pass, text="👁", width=3, font=("Arial", 10), bg="#bdc3c7", fg="#2c3e50", relief=tk.GROOVE, command=self.alternar_ver_contrasena)
+        self.btn_ojo.pack(side=tk.RIGHT, padx=(5,0))
+        
+        tk.Button(self.frame_login, text="acceder", bg="#007bff", fg="white", font=("Arial", 11, "bold"), activebackground="#0056b3", activeforeground="white", command=self.autenticar_admin).pack(fill=tk.X, pady=20)
+
+    def alternar_ver_contrasena(self):
+        if self.ent_pass.cget('show') == '*':
+            self.ent_pass.config(show='')
+            self.btn_ojo.config(bg="#95a5a6")
+        else:
+            self.ent_pass.config(show='*')
+            self.btn_ojo.config(bg="#bdc3c7")
+
+    def autenticar_admin(self):
+        user = self.ent_user.get().strip()
+        pwd = self.ent_pass.get().strip()
+        
+        semaforo_bd.acquire()
+        try:
+            conexion = sqlite3.connect(DB_NAME)
+            cursor = conexion.cursor()
+            cursor.execute("SELECT rol FROM usuarios WHERE username = ? AND password = ? AND rol = 'Administracion'", (user, pwd))
+            autorizado = cursor.fetchone()
+            conexion.close()
+        finally:
+            semaforo_bd.release()
+
+        if autorizado:
+            self.frame_login.destroy()
+            self.root.configure(bg="#eef2f7") 
+            self.cargar_panel_operativo_admin()
+        else:
+            messagebox.showerror("Falla de Seguridad", "Usuario o Contraseña incorrectos.")
+
+    def cargar_panel_operativo_admin(self):
+        tk.Label(self.root, text="SISTEMA DE PEDIDOS - ADMINISTRACIÓN", font=("Arial", 11, "bold"), bg="#007bff", fg="white", pady=8).pack(fill=tk.X)
+
+        frame_form = tk.LabelFrame(self.root, text=" registrar un nuevo pedido ", font=("Arial", 10, "bold"), fg="#007bff", bg="#eef2f7", padx=15, pady=5)
+        frame_form.pack(fill=tk.X, padx=15, pady=5)
+
+        tk.Label(frame_form, text="modelo de Zapatilla:", bg="#eef2f7").grid(row=0, column=0, sticky="w", pady=4)
+        self.cb_modelo = ttk.Combobox(frame_form, values=["Nike Air Max", "Nike Air Force 1", "Adidas Superstar", "Adidas Gazelle", "Puma Suede", "Jordan Retro 4", "New Balance 574", "Reebok Classic Leather"], width=25, font=("Arial", 10), state="readonly")
+        self.cb_modelo.grid(row=0, column=1, pady=4)
+        self.cb_modelo.set("Nike Air Max")
+
+        tk.Label(frame_form, text="numero de calzado:", bg="#eef2f7").grid(row=1, column=0, sticky="w", pady=4)
+        self.cb_calzado = ttk.Combobox(frame_form, values=["32 AR", "33 AR", "34 AR", "35 AR", "36 AR", "37 AR", "38 AR", "39 AR", "40 AR", "41 AR", "42 AR", "43 AR", "44 AR", "45 AR", "46 AR"], width=25, font=("Arial", 10), state="readonly")
+        self.cb_calzado.grid(row=1, column=1, pady=4)
+        self.cb_calzado.set("40 AR")
+
+        tk.Label(frame_form, text="color:", bg="#eef2f7").grid(row=2, column=0, sticky="w", pady=4)
+        self.cb_color = ttk.Combobox(frame_form, values=["Negro", "Blanco", "Marrón", "Azul marino", "Gris", "Beige"], width=25, font=("Arial", 10), state="readonly")
+        self.cb_color.grid(row=2, column=1, pady=4)
+        self.cb_color.set("Negro")
+
+        tk.Label(frame_form, text="cantidad:", bg="#eef2f7").grid(row=3, column=0, sticky="w", pady=4)
+        self.txt_cantidad = tk.Entry(frame_form, width=27, font=("Arial", 10))
+        self.txt_cantidad.grid(row=3, column=1, pady=4)
+        self.txt_cantidad.insert(0, "1")
+
+        tk.Button(frame_form, text="enviar y registrar en servidor", bg="#007bff", fg="white", font=("Arial", 10, "bold"), command=self.evento_cargar_pedido).grid(row=4, column=0, columnspan=2, pady=10, sticky="we")
+
+        tk.Button(self.root, text="sincronizar y consultar despachos", bg="#27ae60", fg="white", font=("Arial", 10, "bold"), command=self.evento_administracion_consulta).pack(fill=tk.X, padx=15, pady=5)
+
+        frame_despachados = tk.LabelFrame(self.root, text=" pedidos procesando por el deposito ", font=("Arial", 9, "bold"), fg="#27ae60", bg="#eef2f7", padx=10, pady=5)
+        frame_despachados.pack(fill=tk.BOTH, expand=True, padx=15, pady=5)
+
+        self.tabla_despachados = ttk.Treeview(frame_despachados, columns=("ID", "producto_ID", "modelo", "talle", "cantidad", "estado"), show="headings", height=5)
+        for c, w in [("ID", 35), ("producto_ID", 120), ("modelo", 140), ("talle", 60), ("cantidad", 45), ("estado", 120)]:
+            self.tabla_despachados.heading(c, text=c)
+            self.tabla_despachados.column(c, width=w, anchor="center" if c != "modelo" else "w")
+        self.tabla_despachados.pack(fill=tk.BOTH, expand=True, pady=2)
+
+        self.log_admin = tk.Text(self.root, font=("Courier", 9), bg="#ffffff", height=8)
+        self.log_admin.pack(fill=tk.X, padx=15, pady=5)
+        
+        tk.Button(self.root, text="cerrar sesión e ir al loguin", bg="#e67e22", fg="white", font=("Arial", 10, "bold"), command=self.evento_volver_al_lobby).pack(fill=tk.X, padx=15, pady=(0,10))
+        self.evento_administracion_consulta()
+
+    def writing_log(self, mensaje):
+        tiempo = datetime.now().strftime("%H:%M:%S")
+        self.log_admin.insert(tk.END, f"[{tiempo}] {mensaje}\n")
+        self.log_admin.see(tk.END)
+
+    def evento_cargar_pedido(self):
+        try:
+            cantidad = int(self.txt_cantidad.get())
+            if cantidad <= 0: raise ValueError
+        except ValueError:
+            messagebox.showerror("Error", "cantidad invalida.")
+            return
+
+        id_producto = f"ZAP-{self.cb_modelo.get().replace(' ', '')[:5].upper()}-{self.cb_calzado.get().replace(' ', '')}"
+        fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        semaforo_bd.acquire()
+        try:
+            conexion = sqlite3.connect(DB_NAME)
+            cursor = conexion.cursor()
+            cursor.execute("INSERT INTO pedidos (id_producto, modelo, numero_calzado, color, cantidad, fecha_pedido, estado_pedido) VALUES (?, ?, ?, ?, ?, ?, 'Pendiente')",
+                           (id_producto, self.cb_modelo.get(), self.cb_calzado.get(), self.cb_color.get(), cantidad, fecha_actual))
+            conexion.commit()
+            id_generado = cursor.lastrowid
+            conexion.close()
+            
+            self.writing_log(f"bien el pedido N°{id_generado} esta siendo inyectado.")
+            cola_pedidos.put(id_generado)
+            evento_pedido_nuevo.set()
+        finally:
+            semaforo_bd.release()
+
+        self.txt_cantidad.delete(0, tk.END)
+        self.txt_cantidad.insert(0, "1")
+        self.evento_administracion_consulta()
+
+    def evento_administracion_consulta(self):
+        for fila in self.tabla_despachados.get_children():
+            self.tabla_despachados.delete(fila)
+        
+        semaforo_bd.acquire()
+        try:
+            conexion = sqlite3.connect(DB_NAME)
+            cursor = conexion.cursor()
+            cursor.execute("SELECT id_pedido, id_producto, modelo, numero_calzado, cantidad, estado_pedido FROM pedidos WHERE estado_pedido = 'Preparado' ORDER BY id_pedido DESC")
+            for r in cursor.fetchall():
+                self.tabla_despachados.insert("", tk.END, values=r)
+            conexion.close()
+        finally:
+            semaforo_bd.release()
+
+    def evento_volver_al_lobby(self):
+        self.root.destroy()
+        lanzar_selector_de_terminal()
+
+
+class InterfazDeposito:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Terminal LAN - Acceso Depósito")
+        self.root.geometry("600x600")
+        self.root.configure(bg="#1a2a3a")
+        self.mostrar_login_deposito()
+
+    def mostrar_login_deposito(self):
+        self.frame_login = tk.Frame(self.root, bg="#34495e", padx=30, pady=30, highlightbackground="#2c3e50", highlightthickness=2)
+        self.frame_login.place(relx=0.5, rely=0.5, anchor="center", width=380, height=340)
+
+        tk.Label(self.frame_login, text="Panel de Depósito", font=("Arial", 16, "bold"), fg="white", bg="#34495e").pack(pady=(0, 5))
+        tk.Label(self.frame_login, text="SEGURIDAD - OPERARIO DESDE EL DEPOSITO", font=("Arial", 8), fg="#bdc3c7", bg="#34495e").pack(pady=(0, 15))
+        
+        tk.Label(self.frame_login, text="Usuario Depósito:", fg="white", bg="#34495e", font=("Arial", 10)).pack(anchor="w", pady=(5,0))
+        self.ent_user = tk.Entry(self.frame_login, font=("Arial", 11), bg="#ffffff", fg="#333333")
+        self.ent_user.pack(fill=tk.X, pady=5)
+        # Se quitó el insert automático de 'deposito' aquí
+        
+        tk.Label(self.frame_login, text="Contraseña Depósito:", fg="white", bg="#34495e", font=("Arial", 10)).pack(anchor="w", pady=(5,0))
+        
+        frame_pass = tk.Frame(self.frame_login, bg="#34495e")
+        frame_pass.pack(fill=tk.X, pady=5)
+        
+        self.ent_pass = tk.Entry(frame_pass, show="*", font=("Arial", 11), bg="#ffffff", fg="#333333")
+        self.ent_pass.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        
+        self.btn_ojo = tk.Button(frame_pass, text="👁", width=3, font=("Arial", 10), bg="#bdc3c7", fg="#34495e", relief=tk.GROOVE, command=self.alternar_ver_contrasena)
+        self.btn_ojo.pack(side=tk.RIGHT, padx=(5,0))
+        
+        tk.Button(self.frame_login, text="acceder", bg="#e67e22", fg="white", font=("Arial", 11, "bold"), activebackground="#d35400", activeforeground="white", command=self.autenticar_deposito).pack(fill=tk.X, pady=20)
+
+    def alternar_ver_contrasena(self):
+        if self.ent_pass.cget('show') == '*':
+            self.ent_pass.config(show='')
+            self.btn_ojo.config(bg="#95a5a6")
+        else:
+            self.ent_pass.config(show='*')
+            self.btn_ojo.config(bg="#bdc3c7")
+
+    def autenticar_deposito(self):
+        user = self.ent_user.get().strip()
+        pwd = self.ent_pass.get().strip()
+        
+        semaforo_bd.acquire()
+        try:
+            conexion = sqlite3.connect(DB_NAME)
+            cursor = conexion.cursor()
+            cursor.execute("SELECT rol FROM usuarios WHERE username = ? AND password = ? AND rol = 'Deposito'", (user, pwd))
+            autorizado = cursor.fetchone()
+            conexion.close()
+        finally:
+            semaforo_bd.release()
+
+        if autorizado:
+            self.frame_login.destroy()
+            self.root.configure(bg="#fdf2e9")
+            self.cargar_panel_operativo_deposito()
+        else:
+            messagebox.showerror("falla de Seguridad", "el usuario o Contraseña son incorrectos.")
+
+    def cargar_panel_operativo_deposito(self):
+        tk.Label(self.root, text="PANTALLA DE TRABAJO - OPERARIO DESDE EL DEPOSITO", font=("Arial", 11, "bold"), bg="#d35400", fg="white", pady=8).pack(fill=tk.X)
+
+        frame_tabla = tk.LabelFrame(self.root, text=" Pedidos Pendientes", font=("Arial", 10, "bold"), fg="#d35400", bg="#fdf2e9", padx=10, pady=5)
+        frame_tabla.pack(fill=tk.X, padx=15, pady=10)
+
+        self.tabla_deposito = ttk.Treeview(frame_tabla, columns=("ID", "Prod_ID", "Modelo", "Talle", "Cant", "Estado"), show="headings", height=6)
+        for c, w in [("ID", 35), ("Prod_ID", 120), ("Modelo", 140), ("Talle", 60), ("Cant", 45), ("Estado", 95)]:
+            self.tabla_deposito.heading(c, text=c)
+            self.tabla_deposito.column(c, width=w, anchor="center" if c != "Modelo" else "w")
+        self.tabla_deposito.pack(fill=tk.X, pady=5)
+
+        self.btn_procesar = tk.Button(self.root, text="objeto en preparacion", bg="#d35400", fg="white", font=("Arial", 10, "bold"), command=self.iniciar_hilo_deposito)
+        self.btn_procesar.pack(fill=tk.X, padx=15, pady=5)
+
+        self.log_deposito = tk.Text(self.root, font=("Courier", 9), bg="#ffffff", height=15)
+        self.log_deposito.pack(fill=tk.BOTH, expand=True, padx=15, pady=10)
+
+        tk.Button(self.root, text="cerrar sesión", bg="#e67e22", fg="white", font=("Arial", 10, "bold"), command=self.evento_volver_al_lobby).pack(fill=tk.X, padx=15, pady=(0,10))
+
+        self.actualizar_lista_desde_servidor()
+        self.corriendo_escucha = True
+        threading.Thread(target=self.monitorear_evento_red_lan, daemon=True).start()
+
+    def escribir_log(self, mensaje):
+        tiempo = datetime.now().strftime("%H:%M:%S")
+        self.log_deposito.insert(tk.END, f"[{tiempo}] {mensaje}\n")
+        self.log_deposito.see(tk.END)
+
+    def monitorear_evento_red_lan(self):
+        while self.corriendo_escucha:
+            evento_pedido_nuevo.wait()
+            self.escribir_log("EVENTO DETECTADO, actualizando desde base de datos...")
+            self.actualizar_lista_desde_servidor()
+            evento_pedido_nuevo.clear()
+
+    def actualizar_lista_desde_servidor(self):
+        for fila in self.tabla_deposito.get_children():
+            self.tabla_deposito.delete(fila)
+            
+        semaforo_bd.acquire()
+        try:
+            conexion = sqlite3.connect(DB_NAME)
+            cursor = conexion.cursor()
+            cursor.execute("SELECT id_pedido, id_producto, modelo, numero_calzado, cantidad, estado_pedido FROM pedidos WHERE estado_pedido = 'Pendiente'")
+            for f in cursor.fetchall():
+                self.tabla_deposito.insert("", tk.END, values=f)
+            conexion.close()
+        finally:
+            semaforo_bd.release()
+
+    def iniciar_hilo_deposito(self):
+        if cola_pedidos.empty():
+            self.actualizar_lista_desde_servidor()
+            if not self.tabla_deposito.get_children():
+                return
+        self.btn_procesar.config(state=tk.DISABLED)
+        threading.Thread(target=self.proceso_extraccion_fisica).start()
+
+    def proceso_extraccion_fisica(self):
+        id_ped = None
+        try:
+            id_ped = cola_pedidos.get_nowait()
+        except queue.Empty:
+            semaforo_bd.acquire()
+            try:
+                conexion = sqlite3.connect(DB_NAME)
+                cursor = conexion.cursor()
+                cursor.execute("SELECT id_pedido FROM pedidos WHERE estado_pedido = 'Pendiente' ORDER BY id_pedido ASC LIMIT 1")
+                res = cursor.fetchone()
+                if res: id_ped = res[0]
+                conexion.close()
+            finally:
+                semaforo_bd.release()
+
+        if id_ped:
+            self.escribir_log(f"preparando el pedido N°{id_ped}.")
+            time.sleep(2.0)
+
+            semaforo_bd.acquire()
+            try:
+                conexion = sqlite3.connect(DB_NAME)
+                cursor = conexion.cursor()
+                cursor.execute("UPDATE pedidos SET estado_pedido = 'Preparado' WHERE id_pedido = ?", (id_ped,))
+                conexion.commit()
+                conexion.close()
+                self.escribir_log(f" bien el pedido N°{id_ped} esta preparado.")
+            finally:
+                semaforo_bd.release()
+            
+            if id_ped in list(cola_pedidos.queue):
+                cola_pedidos.task_done()
+
+        self.root.after(0, self.finalizar_hilo_deposito)
+
+    def finalizar_hilo_deposito(self):
+        self.actualizar_lista_desde_servidor()
+        self.btn_procesar.config(state=tk.NORMAL)
+
+    def evento_volver_al_lobby(self):
+        self.corriendo_escucha = False
+        self.root.destroy()
+        lanzar_selector_de_terminal()
+
+
+def lanzar_selector_de_terminal():
+    inicializar_servidor_base_de_datos()
+    
+    selector = tk.Tk()
+    selector.title("red fabrica de zapatillas")
+    selector.geometry("380x240")
+    selector.configure(bg="#1a2a3a")
+
+    tk.Label(selector, text="Fabrica de zapatilla interno", font=("Arial", 11, "bold"), fg="white", bg="#1a2a3a", pady=15).pack()
+
+    def abrir_administracion():
+        selector.destroy()
+        root_admin = tk.Tk()
+        InterfazAdministrativa(root_admin)
+        root_admin.mainloop()
+
+    def abrir_deposito():
+        selector.destroy()
+        root_depo = tk.Tk()
+        InterfazDeposito(root_depo)
+        root_depo.mainloop()
+
+    tk.Button(selector, text="administracion", font=("Arial", 10, "bold"), bg="#007bff", fg="white", activebackground="#0056b3", activeforeground="white", command=abrir_administracion).pack(fill=tk.X, padx=25, pady=8)
+    tk.Button(selector, text="deposito", font=("Arial", 10, "bold"), bg="#e67e22", fg="white", activebackground="#d35400", activeforeground="white", command=abrir_deposito).pack(fill=tk.X, padx=25, pady=8)
+
+    selector.mainloop()
+
+if __name__ == "__main__":
+    lanzar_selector_de_terminal()
